@@ -1,14 +1,34 @@
 const API_KEY = "579b464db66ec23bdd00000191d6d5682bd04b26562c4eb5f8b7a592";
 const RESOURCE_ID = "9ef84268-d588-465a-a308-a864a43d0070";
-const API_URL = `https://api.data.gov.in/resource/${RESOURCE_ID}?api-key=${API_KEY}&format=json&limit=500`;
+const BASE_URL = `https://api.data.gov.in/resource/${RESOURCE_ID}`;
 
-// Use the field names you saw in your console
+const PAGE_SIZE = 500;      // records per request
+const MAX_RECORDS = 5000;   // safety cap when a filter is applied
+
+// How the API names its filters. If a filter seems ignored, see the notes below.
+const STATE_FILTER_KEY = "filters[state.keyword]";
+const CROP_FILTER_KEY = "filters[commodity]";
+
 const columns = [
   "state", "district", "market", "commodity",
   "variety", "arrival_date", "min_price", "max_price", "modal_price"
 ];
-const STATE_FIELD = "state";
-const CROP_FIELD = "commodity";
+
+// Spellings must match the API's data exactly
+const STATES = [
+  "Andaman and Nicobar", "Andhra Pradesh", "Arunachal Pradesh", "Assam", "Bihar",
+  "Chandigarh", "Chattisgarh", "Goa", "Gujarat", "Haryana", "Himachal Pradesh",
+  "Jammu and Kashmir", "Jharkhand", "Karnataka", "Kerala", "Madhya Pradesh",
+  "Maharashtra", "Manipur", "Meghalaya", "Mizoram", "Nagaland", "NCT of Delhi",
+  "Odisha", "Pondicherry", "Punjab", "Rajasthan", "Sikkim", "Tamil Nadu",
+  "Telangana", "Tripura", "Uttar Pradesh", "Uttrakhand", "West Bengal"
+];
+
+const CROPS = [
+  "Wheat", "Rice", "Paddy(Dhan)(Common)", "Maize", "Soyabean", "Mustard",
+  "Groundnut", "Cotton", "Onion", "Potato", "Tomato", "Garlic", "Green Chilli",
+  "Cauliflower", "Cabbage", "Brinjal", "Banana", "Apple", "Mango", "Lemon"
+];
 
 let allRecords = [];
 let priceChart = null;
@@ -17,7 +37,7 @@ const stateSelect = document.getElementById("state-select");
 const cropSelect = document.getElementById("crop-select");
 const statusEl = document.getElementById("status");
 
-// ---------- status messages ----------
+// ---------- status ----------
 function setStatus(message, isError = false) {
   statusEl.textContent = message;
   statusEl.className = isError ? "error" : "";
@@ -40,13 +60,11 @@ function cleanRecords(records) {
       max_price: Number(r.max_price),
       modal_price: Number(r.modal_price)
     }))
-    // drop rows with no usable price or missing names
     .filter(r => r.modal_price > 0 && r.state && r.commodity);
 }
 
-// ---------- dropdowns ----------
-function fillDropdown(select, field, allLabel) {
-  const values = [...new Set(allRecords.map(r => r[field]))].sort();
+// ---------- dropdowns (fixed lists) ----------
+function fillDropdown(select, values, allLabel) {
   let html = `<option value="">${allLabel}</option>`;
   for (const v of values) {
     html += `<option value="${v}">${v}</option>`;
@@ -54,7 +72,7 @@ function fillDropdown(select, field, allLabel) {
   select.innerHTML = html;
 }
 
-// ---------- table ----------
+// ---------- table (first 200 rows only, to stay fast) ----------
 function showTable(records) {
   const table = document.getElementById("price-table");
   let html = "<thead><tr>";
@@ -62,7 +80,7 @@ function showTable(records) {
     html += `<th>${col}</th>`;
   }
   html += "</tr></thead><tbody>";
-  for (const record of records) {
+  for (const record of records.slice(0, 200)) {
     html += "<tr>";
     for (const col of columns) {
       html += `<td>${record[col]}</td>`;
@@ -75,7 +93,7 @@ function showTable(records) {
 
 // ---------- chart ----------
 function showChart(records) {
-  const groupField = cropSelect.value === "" ? CROP_FIELD : "market";
+  const groupField = cropSelect.value === "" ? "commodity" : "market";
 
   const groups = {};
   for (const r of records) {
@@ -107,63 +125,76 @@ function showChart(records) {
   });
 }
 
-// ---------- filtering ----------
-function applyFilters() {
-  const state = stateSelect.value;
-  const crop = cropSelect.value;
+// ---------- fetching: the API does the filtering ----------
+async function fetchFiltered(state, crop) {
+  const hasFilter = state !== "" || crop !== "";
+  const maxRecords = hasFilter ? MAX_RECORDS : PAGE_SIZE;
 
-  const filtered = allRecords.filter(r => {
-    const stateOk = state === "" || r[STATE_FIELD] === state;
-    const cropOk = crop === "" || r[CROP_FIELD] === crop;
-    return stateOk && cropOk;
-  });
+  let raw = [];
+  let total = 0;
 
-  if (filtered.length === 0) {
-    setStatus("No records match these filters. Try a different combination.");
-  } else {
-    setStatus(`Showing ${filtered.length} of ${allRecords.length} records`);
+  for (let offset = 0; offset < maxRecords; offset += PAGE_SIZE) {
+    const params = new URLSearchParams({
+      "api-key": API_KEY,
+      format: "json",
+      limit: PAGE_SIZE,
+      offset: offset
+    });
+    if (state) params.set(STATE_FILTER_KEY, state);
+    if (crop) params.set(CROP_FILTER_KEY, crop);
+
+    const response = await fetch(`${BASE_URL}?${params}`);
+    if (!response.ok) {
+      throw new Error(`Server replied with status ${response.status}`);
+    }
+    const data = await response.json();
+    total = Number(data.total) || 0;
+
+    if (!data.records || data.records.length === 0) break;
+    raw = raw.concat(data.records);
+    if (raw.length >= total) break;   // got everything that matches
   }
 
-  showTable(filtered);
-  showChart(filtered);
+  return { raw, total };
 }
 
-// ---------- fetching ----------
-async function fetchPrices() {
+async function loadData() {
   setStatus("Loading prices...");
   setControlsDisabled(true);
 
   try {
-    let raw = [];
-    for (let offset = 0; offset < 2000; offset += 500) {
-      const response = await fetch(`${API_URL}&offset=${offset}`);
-      if (!response.ok) {
-        throw new Error(`Server replied with status ${response.status}`);
-      }
-      const data = await response.json();
-      if (!data.records || data.records.length === 0) break;
-      raw = raw.concat(data.records);
-    }
-
+    const { raw, total } = await fetchFiltered(stateSelect.value, cropSelect.value);
     allRecords = cleanRecords(raw);
-    console.log(`Fetched ${raw.length}, kept ${allRecords.length} after cleaning`);
+    console.log(`Matching in full dataset: ${total}, fetched: ${raw.length}, kept: ${allRecords.length}`);
 
     if (allRecords.length === 0) {
-      setStatus("No price data came back. Please try again later.", true);
+      setStatus("No records match these filters. Try a different combination.");
+      showTable([]);
+      showChart([]);
       return;
     }
 
-    fillDropdown(stateSelect, STATE_FIELD, "All states");
-    fillDropdown(cropSelect, CROP_FIELD, "All crops");
-    applyFilters();
-    setControlsDisabled(false);
+    if (raw.length < total) {
+      setStatus(`Showing the first ${allRecords.length} of ${total} matching records. Choose a state or crop to narrow it down.`);
+    } else {
+      setStatus(`Showing all ${allRecords.length} matching records.`);
+    }
+
+    showTable(allRecords);
+    showChart(allRecords);
   } catch (error) {
     console.error("Something went wrong:", error);
     setStatus("Could not load prices. Check your internet connection and refresh the page.", true);
+  } finally {
+    setControlsDisabled(false);
   }
 }
 
-stateSelect.addEventListener("change", applyFilters);
-cropSelect.addEventListener("change", applyFilters);
+// ---------- start ----------
+fillDropdown(stateSelect, STATES, "All states");
+fillDropdown(cropSelect, CROPS, "All crops");
 
-fetchPrices();
+stateSelect.addEventListener("change", loadData);
+cropSelect.addEventListener("change", loadData);
+
+loadData();
