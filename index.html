@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mandi Crop Price Dashboard</title>
+  <style>
+    body { font-family: sans-serif; margin: 2rem; }
+    .filters { display: flex; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap; }
+    select { padding: 6px; font-size: 1rem; }
+    #status { color: #555; }
+    #status.error { color: #b00020; font-weight: bold; }
+    .chart-box { height: 350px; margin-bottom: 1.5rem; }
+    .table-wrap { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #ccc; padding: 8px; text-align: left; }
+    th { background: #f0f0f0; }
+  </style>
+</head>
+<body>
+  <h1>Mandi Crop Price Dashboard</h1>
+  <p id="status">Loading prices...</p>
+
+  <div class="filters">
+    <select id="state-select"></select>
+    <select id="crop-select"></select>
+  </div>
+
+  <div class="chart-box">
+    <canvas id="price-chart"></canvas>
+  </div>
+
+  <div class="table-wrap">
+    <table id="price-table"></table>
+  </div>
+
+  <!-- Chart.js must load before script.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.js"></script>
+  <script src="script.js"></script>
+</body>
+</html>
